@@ -1,0 +1,11 @@
+# Promtail - Coleta logs dos pods e envia pro Loki
+# helm install promtail grafana/promtail -n monitoring -f promtail-values.yaml
+
+config:
+  clients:
+    - url: http://loki.monitoring.svc.cluster.local:3100/loki/api/v1/push
+  snippets:
+    pipelineStages:
+      - cri: {}
+      - labeldrop:
+          - filename

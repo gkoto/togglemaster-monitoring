@@ -1,0 +1,201 @@
+# Self-Healing - Webhook que reinicia pods e verifica saúde
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: self-healing-sa
+  namespace: monitoring
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: self-healing-role
+rules:
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    verbs: ["get", "list", "patch"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "delete", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: self-healing-binding
+subjects:
+  - kind: ServiceAccount
+    name: self-healing-sa
+    namespace: monitoring
+roleRef:
+  kind: ClusterRole
+  name: self-healing-role
+  apiGroup: rbac.authorization.k8s.io
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: self-healing-script
+  namespace: monitoring
+data:
+  server.py: |
+    #!/usr/bin/env python3
+    """
+    Self-Healing Webhook Server
+    Recebe alertas do AlertManager, executa rollout restart,
+    aguarda o pod ficar healthy e reporta o resultado.
+    (Baseado no conceito de Runbook Automatizado das aulas)
+    """
+    import json
+    import subprocess
+    import time
+    import logging
+    from http.server import HTTPServer, BaseHTTPRequestHandler
+    from datetime import datetime
+
+    logging.basicConfig(
+        level=logging.INFO,
+        format='%(asctime)s [SELF-HEALING] %(levelname)s %(message)s'
+    )
+    log = logging.getLogger("self-healing")
+
+    COOLDOWN = {}
+    COOLDOWN_SECONDS = 300  # 5 min entre restarts do mesmo serviço
+
+    class AlertHandler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            content_length = int(self.headers.get('Content-Length', 0))
+            body = self.rfile.read(content_length)
+
+            try:
+                data = json.loads(body)
+                alerts = data.get("alerts", [])
+
+                for alert in alerts:
+                    status = alert.get("status", "unknown")
+                    alert_name = alert.get("labels", {}).get("alertname", "")
+                    service = alert.get("labels", {}).get("service_name", "")
+                    severity = alert.get("labels", {}).get("severity", "")
+
+                    log.info(f"Alerta: {alert_name} | status={status} | service={service} | severity={severity}")
+
+                    if status == "firing" and alert_name == "HighErrorRate" and service:
+                        self.handle_self_healing(service)
+                    elif status == "resolved":
+                        log.info(f"Alerta resolvido: {alert_name} para {service}")
+                        COOLDOWN.pop(service, None)
+
+            except Exception as e:
+                log.error(f"Erro ao processar: {e}")
+
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(b'{"status": "ok"}')
+
+        def handle_self_healing(self, service):
+            # Verificar cooldown
+            now = time.time()
+            last = COOLDOWN.get(service, 0)
+            if now - last < COOLDOWN_SECONDS:
+                remaining = int(COOLDOWN_SECONDS - (now - last))
+                log.warning(f"Cooldown ativo para {service}, aguardando {remaining}s")
+                return
+
+            COOLDOWN[service] = now
+            log.info(f">>> SELF-HEALING INICIADO para {service}")
+
+            # Passo 1: Rollout restart
+            log.info(f"Passo 1/3: Executando rollout restart de {service}")
+            result = subprocess.run(
+                ["kubectl", "rollout", "restart", f"deployment/{service}", "-n", "togglemaster"],
+                capture_output=True, text=True
+            )
+            if result.returncode != 0:
+                log.error(f"Erro no restart: {result.stderr.strip()}")
+                return
+
+            log.info(f"Restart iniciado: {result.stdout.strip()}")
+
+            # Passo 2: Aguardar rollout completar (timeout 120s)
+            log.info(f"Passo 2/3: Aguardando rollout completar...")
+            result = subprocess.run(
+                ["kubectl", "rollout", "status", f"deployment/{service}", "-n", "togglemaster", "--timeout=120s"],
+                capture_output=True, text=True
+            )
+            if result.returncode == 0:
+                log.info(f"Rollout completo: {result.stdout.strip()}")
+            else:
+                log.warning(f"Rollout timeout: {result.stderr.strip()}")
+
+            # Passo 3: Verificar se pods estão Ready
+            log.info(f"Passo 3/3: Verificando saude dos pods...")
+            time.sleep(10)  # espera estabilizar
+            result = subprocess.run(
+                ["kubectl", "get", "pods", "-l", f"app={service}", "-n", "togglemaster",
+                 "--no-headers", "-o", "custom-columns=NAME:.metadata.name,READY:.status.conditions[?(@.type=='Ready')].status"],
+                capture_output=True, text=True
+            )
+
+            pods_info = result.stdout.strip()
+            all_ready = all("True" in line for line in pods_info.split("\n") if line.strip())
+
+            if all_ready:
+                log.info(f"SELF-HEALING CONCLUIDO com sucesso para {service}")
+                log.info(f"Pods: \n{pods_info}")
+            else:
+                log.warning(f"SELF-HEALING: nem todos os pods estao Ready para {service}")
+                log.warning(f"Pods: \n{pods_info}")
+
+        def log_message(self, format, *args):
+            pass
+
+    if __name__ == "__main__":
+        server = HTTPServer(("0.0.0.0", 9095), AlertHandler)
+        log.info("Self-Healing server iniciado na porta 9095")
+        log.info("Aguardando alertas do AlertManager...")
+        server.serve_forever()
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: self-healing
+  namespace: monitoring
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: self-healing
+  template:
+    metadata:
+      labels:
+        app: self-healing
+    spec:
+      serviceAccountName: self-healing-sa
+      containers:
+        - name: self-healing
+          image: bitnami/kubectl:1.29
+          command: ["python3", "/app/server.py"]
+          ports:
+            - containerPort: 9095
+          volumeMounts:
+            - name: script
+              mountPath: /app
+          resources:
+            requests: { cpu: 50m, memory: 64Mi }
+            limits: { cpu: 200m, memory: 128Mi }
+      volumes:
+        - name: script
+          configMap:
+            name: self-healing-script
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: self-healing
+  namespace: monitoring
+spec:
+  selector:
+    app: self-healing
+  ports:
+    - port: 9095
+      targetPort: 9095

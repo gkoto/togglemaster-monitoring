@@ -1,0 +1,83 @@
+# kube-prometheus-stack - Prometheus + Grafana + AlertManager
+# helm install monitoring prometheus-community/kube-prometheus-stack -n monitoring -f prometheus-values.yaml
+
+grafana:
+  enabled: true
+  adminUser: admin
+  adminPassword: "ToggleMaster2024!"
+  service:
+    type: LoadBalancer
+  additionalDataSources:
+    - name: Loki
+      type: loki
+      access: proxy
+      url: http://loki.monitoring.svc.cluster.local:3100
+      isDefault: false
+      jsonData:
+        maxLines: 1000
+
+prometheus:
+  prometheusSpec:
+    retention: 7d
+    enableRemoteWriteReceiver: true
+    additionalScrapeConfigs:
+      - job_name: 'otel-collector'
+        scrape_interval: 15s
+        static_configs:
+          - targets: ['otel-collector-opentelemetry-collector.monitoring.svc.cluster.local:8889']
+      - job_name: 'togglemaster-pods'
+        kubernetes_sd_configs:
+          - role: pod
+            namespaces:
+              names: [togglemaster]
+        relabel_configs:
+          - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_scrape]
+            action: keep
+            regex: true
+          - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_port]
+            action: replace
+            target_label: __address__
+            regex: (.+)
+            replacement: ${1}
+
+alertmanager:
+  enabled: true
+  config:
+    global:
+      resolve_timeout: 5m
+    route:
+      group_by: ['alertname', 'namespace', 'service_name']
+      group_wait: 30s
+      group_interval: 5m
+      repeat_interval: 4h
+      receiver: 'default'
+      routes:
+        - match:
+            severity: critical
+          receiver: 'opsgenie-critical'
+          continue: true
+        - match:
+            severity: critical
+          receiver: 'self-healing'
+          continue: true
+        - match:
+            severity: warning
+          receiver: 'discord-warning'
+    receivers:
+      - name: 'default'
+        webhook_configs:
+          - url: 'http://discord-webhook-proxy.monitoring.svc.cluster.local:9094/alert'
+      - name: 'opsgenie-critical'
+        opsgenie_configs:
+          - api_key: 'OPSGENIE_API_KEY_AQUI'
+            message: '{{ .CommonAnnotations.summary }}'
+            description: '{{ .CommonAnnotations.description }}'
+            priority: 'P1'
+        webhook_configs:
+          - url: 'http://discord-webhook-proxy.monitoring.svc.cluster.local:9094/alert'
+      - name: 'discord-warning'
+        webhook_configs:
+          - url: 'http://discord-webhook-proxy.monitoring.svc.cluster.local:9094/alert'
+      - name: 'self-healing'
+        webhook_configs:
+          - url: 'http://self-healing.monitoring.svc.cluster.local:9095/webhook'

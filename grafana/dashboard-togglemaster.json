@@ -1,0 +1,71 @@
+{
+  "dashboard": {
+    "id": null,
+    "uid": "togglemaster-health",
+    "title": "ToggleMaster - Saude do Ecossistema",
+    "tags": ["togglemaster", "kubernetes"],
+    "timezone": "browser",
+    "refresh": "10s",
+    "time": { "from": "now-1h", "to": "now" },
+    "panels": [
+      {
+        "id": 1, "title": "CPU dos Nodes (%)", "type": "timeseries",
+        "gridPos": { "h": 8, "w": 8, "x": 0, "y": 0 },
+        "datasource": "Prometheus",
+        "targets": [{ "expr": "100 - (avg by (instance) (rate(node_cpu_seconds_total{mode=\"idle\"}[5m])) * 100)", "legendFormat": "{{ instance }}" }],
+        "fieldConfig": { "defaults": { "unit": "percent", "thresholds": { "steps": [{ "value": 0, "color": "green" }, { "value": 70, "color": "yellow" }, { "value": 90, "color": "red" }] } } }
+      },
+      {
+        "id": 2, "title": "Memoria dos Nodes (%)", "type": "timeseries",
+        "gridPos": { "h": 8, "w": 8, "x": 8, "y": 0 },
+        "datasource": "Prometheus",
+        "targets": [{ "expr": "(1 - node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes) * 100", "legendFormat": "{{ instance }}" }],
+        "fieldConfig": { "defaults": { "unit": "percent", "thresholds": { "steps": [{ "value": 0, "color": "green" }, { "value": 70, "color": "yellow" }, { "value": 90, "color": "red" }] } } }
+      },
+      {
+        "id": 3, "title": "Pods Running (togglemaster)", "type": "stat",
+        "gridPos": { "h": 8, "w": 8, "x": 16, "y": 0 },
+        "datasource": "Prometheus",
+        "targets": [
+          { "expr": "count(kube_pod_status_phase{namespace=\"togglemaster\", phase=\"Running\"})", "legendFormat": "Running" },
+          { "expr": "count(kube_pod_status_phase{namespace=\"togglemaster\", phase!=\"Running\"}) or vector(0)", "legendFormat": "Not Running" }
+        ]
+      },
+      {
+        "id": 4, "title": "CPU por Pod", "type": "timeseries",
+        "gridPos": { "h": 8, "w": 12, "x": 0, "y": 8 },
+        "datasource": "Prometheus",
+        "targets": [{ "expr": "sum(rate(container_cpu_usage_seconds_total{namespace=\"togglemaster\", container!=\"\"}[5m])) by (pod)", "legendFormat": "{{ pod }}" }],
+        "fieldConfig": { "defaults": { "unit": "short" } }
+      },
+      {
+        "id": 5, "title": "Memoria por Pod", "type": "timeseries",
+        "gridPos": { "h": 8, "w": 12, "x": 12, "y": 8 },
+        "datasource": "Prometheus",
+        "targets": [{ "expr": "sum(container_memory_working_set_bytes{namespace=\"togglemaster\", container!=\"\"}) by (pod)", "legendFormat": "{{ pod }}" }],
+        "fieldConfig": { "defaults": { "unit": "bytes" } }
+      },
+      {
+        "id": 6, "title": "Requisicoes HTTP (req/s)", "type": "timeseries",
+        "gridPos": { "h": 8, "w": 12, "x": 0, "y": 16 },
+        "datasource": "Prometheus",
+        "targets": [{ "expr": "sum(rate(http_server_request_duration_seconds_count{service_namespace=\"togglemaster\"}[5m])) by (service_name)", "legendFormat": "{{ service_name }}" }],
+        "fieldConfig": { "defaults": { "unit": "reqps" } }
+      },
+      {
+        "id": 7, "title": "Taxa de Erros 5xx (%)", "type": "timeseries",
+        "gridPos": { "h": 8, "w": 12, "x": 12, "y": 16 },
+        "datasource": "Prometheus",
+        "targets": [{ "expr": "sum(rate(http_server_request_duration_seconds_count{service_namespace=\"togglemaster\", http_status_code=~\"5..\"}[5m])) by (service_name) / sum(rate(http_server_request_duration_seconds_count{service_namespace=\"togglemaster\"}[5m])) by (service_name) * 100", "legendFormat": "{{ service_name }}" }],
+        "fieldConfig": { "defaults": { "unit": "percent", "thresholds": { "steps": [{ "value": 0, "color": "green" }, { "value": 5, "color": "red" }] } } }
+      },
+      {
+        "id": 8, "title": "Logs em Tempo Real", "type": "logs",
+        "gridPos": { "h": 10, "w": 24, "x": 0, "y": 24 },
+        "datasource": "Loki",
+        "targets": [{ "expr": "{namespace=\"togglemaster\"}", "refId": "A" }],
+        "options": { "showTime": true, "sortOrder": "Descending", "enableLogDetails": true, "wrapLogMessage": true }
+      }
+    ]
+  }
+}

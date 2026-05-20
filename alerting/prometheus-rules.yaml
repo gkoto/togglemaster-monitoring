@@ -1,0 +1,42 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: togglemaster-alerts
+  namespace: monitoring
+  labels:
+    release: monitoring
+spec:
+  groups:
+    - name: togglemaster.rules
+      rules:
+        - alert: HighErrorRate
+          expr: |
+            (
+              sum(rate(http_server_request_duration_seconds_count{service_namespace="togglemaster", http_status_code=~"5.."}[5m])) by (service_name)
+              /
+              sum(rate(http_server_request_duration_seconds_count{service_namespace="togglemaster"}[5m])) by (service_name)
+            ) * 100 > 5
+          for: 1m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Alta taxa de erros 5xx em {{ $labels.service_name }}"
+            description: "{{ $labels.service_name }} com {{ $value | printf \"%.1f\" }}% de erros 5xx nos ultimos 5 min."
+
+        - alert: PodCrashLooping
+          expr: rate(kube_pod_container_status_restarts_total{namespace="togglemaster"}[15m]) * 60 * 15 > 3
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Pod {{ $labels.pod }} reiniciando frequentemente"
+            description: "{{ $labels.pod }} reiniciou {{ $value | printf \"%.0f\" }} vezes nos ultimos 15 min."
+
+        - alert: PodNotReady
+          expr: kube_pod_status_ready{namespace="togglemaster", condition="true"} == 0
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Pod {{ $labels.pod }} nao esta Ready"
+            description: "{{ $labels.pod }} esta Not Ready ha mais de 5 minutos."

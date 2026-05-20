@@ -1,0 +1,58 @@
+# Datadog Agent - DaemonSet no cluster EKS
+# Baseado na arquitetura das aulas: Agent coleta e envia pro Datadog Cloud
+#
+# ANTES de instalar:
+#   1. Crie conta em datadoghq.com
+#   2. Pegue a API Key em: Organization Settings > API Keys
+#   3. Crie o secret:
+#      kubectl create secret generic datadog-secret -n monitoring \
+#        --from-literal=api-key=SUA_API_KEY_AQUI
+#
+# helm install datadog-agent datadog/datadog -n monitoring -f datadog-values.yaml
+
+datadog:
+  apiKeyExistingSecret: datadog-secret
+  site: datadoghq.com
+
+  # APM - Recebe traces dos microsserviços via OTel Collector
+  apm:
+    portEnabled: true
+    socketEnabled: true
+
+  # Logs - Coleta logs dos containers
+  logs:
+    enabled: true
+    containerCollectAll: true
+
+  # Process monitoring
+  processAgent:
+    enabled: true
+    processCollection: true
+
+  # Tags globais pra identificar o cluster
+  tags:
+    - "env:production"
+    - "project:togglemaster"
+    - "cluster:togglemaster-prod-eks"
+
+  # OTLP - Recebe dados do OTel Collector
+  otlp:
+    receiver:
+      protocols:
+        grpc:
+          enabled: true
+          endpoint: "0.0.0.0:4317"
+
+  # Coleta métricas do cluster
+  kubeStateMetricsEnabled: true
+  kubeStateMetricsCore:
+    enabled: true
+
+agents:
+  # Roda como DaemonSet (um agent por node)
+  image:
+    tag: latest
+
+clusterAgent:
+  enabled: true
+  replicas: 1
